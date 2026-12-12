@@ -1,5 +1,6 @@
 # Start the database and the API:  docker compose up --build
 # Load 50M events:                  docker compose run --rm seed
+# Load test:                        docker compose run --rm loadtest  (see loadtest/locustfile.py)
 x-app-env: &app-env
   # Table owner: runs migrations. Row-level security does not apply to it.
   OWNER_DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
@@ -50,7 +51,10 @@ services:
 
   api:
     build: .
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # Set to false for load tests that measure capacity rather than the limiter.
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
     ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -72,6 +76,26 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
     profiles: ["seed"]
+
+  # Not started by "up": run it with "docker compose run --rm loadtest".
+  loadtest:
+    image: locustio/locust:2.43.3
+    volumes:
+      - ./loadtest:/mnt/loadtest
+      - ./results:/mnt/results
+    command: >
+      -f /mnt/loadtest/locustfile.py --host http://api:8000
+      --headless --processes 4
+      -u ${USERS:-200} -r ${SPAWN_RATE:-50} -t ${DURATION:-2m}
+      --csv /mnt/results/${RUN_NAME:-run} --html /mnt/results/${RUN_NAME:-run}.html
+    environment:
+      SEED_TENANTS: ${SEED_TENANTS:-2000}
+      WRITE_WEIGHT: ${WRITE_WEIGHT:-1}
+      READ_WEIGHT: ${READ_WEIGHT:-1}
+      BATCH_SIZE: ${BATCH_SIZE:-100}
+    depends_on:
+      api: { condition: service_healthy }
+    profiles: ["loadtest"]
 
 volumes:
   pgdata:
