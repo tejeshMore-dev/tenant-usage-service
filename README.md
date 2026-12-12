@@ -32,7 +32,7 @@ docker compose run --rm seed
 ```
 
 This replaces all data with 2,000 tenants and 50M events over the last 90 days.
-It takes about 20–25 minutes on a laptop (see [Measured numbers](#measured-numbers)).
+It took 28.5 minutes on the laptop below (see [Measured numbers](#measured-numbers)).
 For a quick try, use `SEED_EVENTS=1000000 docker compose run --rm seed`.
 Each seeded tenant's API key is `tk_seed_<id>`, e.g. `tk_seed_1`. These are development keys only.
 
@@ -45,12 +45,13 @@ uv run pytest
 **4. Run the load test:**
 
 ```
-RATE_LIMIT_ENABLED=false docker compose up -d api
-docker compose run --rm loadtest
+export RATE_LIMIT_ENABLED=false        # PowerShell: $env:RATE_LIMIT_ENABLED="false"
+docker compose up -d api
+USERS=50 RUN_NAME=my_run docker compose run --rm loadtest
 ```
 
-The first command turns rate limits off, so the test measures capacity rather than
-the limiter. Results go to `results/`. Settings: `USERS`, `DURATION`,
+Setting `RATE_LIMIT_ENABLED=false` for both commands turns rate limits off, so the
+test measures capacity rather than the limiter. Results go to `results/`. Settings: `USERS`, `DURATION`,
 `WRITE_WEIGHT`, `READ_WEIGHT`, `BATCH_SIZE`, `RUN_NAME`.
 
 ## API
@@ -85,16 +86,24 @@ Full request and response rules are in [docs/SPEC.md](docs/SPEC.md#5-api).
 ## How it works
 
 ```
-customer app ──POST /v1/events──▶ API ──▶ usage_events  (one row per event, split by month)
-customer app ──GET  /v1/usage───▶ API ──▶ sums the tenant's events for the range
+customer app ──POST /v1/events──▶ API ──▶ usage_events   (one row per event, split by month)
+                                                │
+                                   worker, every 2 s, adds new events
+                                                ▼
+customer app ──GET  /v1/usage───▶ API ──▶ usage_hourly    (totals per tenant, hour, metric)
+                                          + the few seconds of events not added yet
 ```
 
-There are two tables:
+There are four tables:
 
 - **`tenants`**: one row per customer, with a scrambled copy (SHA-256 hash) of its API key.
 - **`usage_events`**: one row per event, holding tenant, metric, quantity, when it
   happened (`occurred_at`), when we got it (`received_at`), and the app's unique id
   for it (`idempotency_key`).
+- **`usage_hourly`**: running totals per tenant, hour and metric, kept up to date by
+  a background worker, like a shop's daily till summary: nobody re-counts every receipt.
+- **`rollup_state`**: the worker's bookmark, "every event received before this time
+  is already in `usage_hourly`".
 
 ## Key decisions
 
@@ -157,7 +166,35 @@ stuck waiting on each other (a deadlock).
 - **Generated server-side** with `generate_series` by 4 parallel loaders. The primary
   key is built once at the end, several times faster than updating it row by row.
 
-**8. Kept out of scope on purpose:** creating tenants through the API (they're added
+**8. Hourly totals, so reads don't grow with the data.**
+A background worker (`app/worker.py`) wakes every 2 seconds and, in one
+all-or-nothing transaction:
+1. takes the events received between its bookmark and "now − 10 s"
+2. adds their sums to `usage_hourly`
+3. moves the bookmark
+
+A usage read then adds `usage_hourly` to the raw events received after the bookmark.
+Both reads happen in one snapshot, so the answer is exact to the latest event, and
+the raw part is only a few seconds of data. A month is at most 744 hourly rows per
+metric however many events are behind it, and the totals are stored inside the
+index (a covering index), so a read touches a few adjacent pages.
+- **Why 10 s behind:** an event's `received_at` is the start of the transaction that
+  saved it, which may commit a moment later. API transactions are capped at 5 s,
+  so after 10 s nothing new can appear inside a finished window.
+
+**9. Settings found by measuring, not guessed.** Each came from a failure in the load
+test on 50M events; each has its own commit and a comment in its migration:
+- **Plan every query with its real values** (`plan_cache_mode = force_custom_plan`).
+  The driver's prepared statements switched to a generic plan that read all of the
+  biggest tenant's month (1.1M rows, 148 s) instead of the last few seconds.
+- **No JIT** compilation for the API's queries: it spent ~0.5 s compiling a 15 ms query.
+- **No parallel query** for the API: parallel workers failed with shared-memory
+  errors right before Postgres restarted, on a 3.9 GB VM.
+- **A plain index on `received_at`, not BRIN.** BRIN stores only the min/max time
+  per block of rows: tiny and cheap, and right for live data, which lands on disk in
+  arrival order. The seed writes 90 days in random order, so Postgres wouldn't use it.
+
+**10. Kept out of scope on purpose:** creating tenants through the API (they're added
 straight into the database), free-form event properties, and per-minute totals.
 See [docs/INTENT.md](docs/INTENT.md#out-of-scope).
 
@@ -175,48 +212,107 @@ Two kinds of evidence, both reproducible with the commands above:
 
 ### Measured numbers
 
-> Being measured on the 50M-event dataset. This section will be filled in with the
-> seed time, query plans and load-test results (requests per second, p50/p95/p99
-> response times, error rate).
+**Machine:** Windows laptop, Docker Desktop VM with 12 CPUs and **3.9 GB RAM**. The
+load generator runs on the same VM, sharing its CPU with the API and the database.
+All raw outputs are in [`results/`](results/).
 
-Machine: Windows laptop, Docker Desktop VM with 12 CPUs and ~3.9 GB RAM. The load
-generator runs on the same laptop, sharing its CPU with the API and the database, so
-these numbers are a lower bound.
+**Dataset:** 50,000,000 events, 2,000 tenants, 90 days. The biggest tenant has
+4,561,241 events. The database is 9.3 GB.
+
+| Seed step | Time |
+|---|---|
+| Load 50M rows (4 loaders) | 15.5 min (53,600 rows/s) |
+| Build the primary key | 11.9 min |
+| Vacuum and statistics | 1.1 min |
+| **Total** | **28.5 min** |
+
+**Queries for the biggest tenant** ([before](results/before_explain.txt),
+[after](results/after_explain.txt)), run as the API's database user:
+
+| Query | Before: adding up raw events | After: hourly totals |
+|---|---|---|
+| This month, by day (1.07M events) | **104 s** | **5 ms** |
+| 90 days, one metric | **198 s** | **23 ms** |
+| Event list, last hour, 100 rows | 0.5 s | (unchanged) |
+
+Before, the tenant's events were scattered over 168,000 disk blocks, so each read
+mostly waited on the disk.
+
+**Load test, 2 minutes, mixed writes and reads.** Tenants are picked by the seed's
+long-tail weights. Each write is a batch of 100 events, and 2% of batches are retries.
+Users send requests back to back. "p95" means 95% of requests finished within that time.
+
+| Run | Requests/s (all) | Events saved/s | Errors | p50 | p95 | p99 |
+|---|---|---|---|---|---|---|
+| [Before](results/before_200users.log), 200 users | 60 | 800 | **84%** (503/500) | 2.6 s | 6.9 s | 12 s |
+| [After](results/after_200users.log), 200 users (overload) | 150 | 5,200 | 29% (503) | 1.1 s | 2.4 s | 5.3 s |
+| [After](results/after_50users.log), **50 users** | **278** | **13,600** | **0.04%** | **130 ms** | **390 ms** | **970 ms** |
+
+At 50 users, by request type:
+
+| Request | Requests/s | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `POST /v1/events` (100 events) | 136 | 180 ms | 530 ms | 1.4 s |
+| `GET /v1/usage` month by day | 55 | 110 ms | 280 ms | 470 ms |
+| `GET /v1/usage` 24 h by hour | 42 | 110 ms | 270 ms | 410 ms |
+| `GET /v1/usage` 90-day total | 28 | 85 ms | 210 ms | 350 ms |
+| `GET /v1/events` page | 14 | 64 ms | 170 ms | 420 ms |
+
+**What the numbers say:**
+- **Without hourly totals,** one big tenant's monthly read takes minutes and holds a
+  database connection the whole time. The time caps turn that into fast `503`s, but
+  the connection pool fills up and even writes fail.
+- **With them,** reads cost the same whether a tenant has 4.5M events or 4,000.
+- **At 200 users** this 3.9 GB laptop is overloaded. Requests queue for the 40
+  database connections, and those waiting over 2 s get `503`. That's the guard
+  working as intended. Postgres also restarted itself once during that run. Its log
+  shows only "server process exited with exit code 2", and I haven't found the cause
+  yet. It didn't happen at 50 users.
+- The 200-user "before" and "after" runs used the same code apart from hourly totals
+  and the fixes listed in decision 9. In the "before" run, 40 overload errors showed
+  as `500`; they now return `503`.
 
 ## What breaks first at 10× traffic and data
 
-At 10× there would be **500M events** and **10× more requests per second**. In the
-order I expect it to break (the load test confirms which one comes first):
+At 10× there would be **500M events** and **10× more requests per second**. This is
+the order the measurements point to:
 
-1. **Database writes.** Every event costs a row, an index entry and a write-ahead-log
-   entry (Postgres's crash-recovery journal), all on one database server. It already
-   helps that events arrive in batches of up to 1,000.
+1. **Database memory, then the disk.** Even at 50M events the busy indexes didn't fit
+   in this laptop's RAM. Cold reads took 100–550 ms instead of 10–30 ms, and that's
+   what filled the connection pool at 200 users. At 500M events, every
+   month's indexes are 10× bigger.
+   - **Next:**
+     - more RAM for the database
+     - archive months older than the billing window
+     - keep hot indexes small: the covering index already did this for usage reads
+2. **Database writes.** At 50 users, writes (13,600 events/s) were the slowest request,
+   at p95 530 ms. Each event updates three indexes on one server. 10× traffic means
+   about 136,000 events/s.
    - **Next:** put a queue (e.g. Kafka) in front of writes, so spikes wait in line
      instead of overloading the database. Then shard (split customers across several
-     database servers) by `tenant_id`.
-   - **Already prepared:** idempotency keys make the queue's own retries safe.
-2. **Memory.** At 500M rows the indexes of the busy months no longer fit in RAM, and
-   reads go to disk. Monthly partitions keep the working set to recent months.
-   - **Next:** archive old months to cheap storage; give the database more RAM.
-3. **Reads of big tenants.** Today a usage query adds up raw events, so its cost grows
-   with the tenant's event count. That's fine for millions of rows; at 10× it isn't.
-   - **Next:** pre-computed hourly totals (`usage_hourly`), so a month is at most 744
-     rows per metric however many events are behind them. This is the step being
-     built now (see [docs/SPEC.md §7](docs/SPEC.md#7-hourly-totals-worker-build-step-9)).
-4. **Database connections.** More API servers means more connections; Postgres handles
-   a few hundred well, not thousands.
+     database servers) by `tenant_id`. Idempotency keys already make the queue's
+     retries safe.
+3. **Database connections.** 4 API processes × 10 connections is already the limit
+   at 200 users. More API servers means more connections; Postgres handles a few
+   hundred well, not thousands.
    - **Next:** PgBouncer, a connection sharer, like a phone operator connecting
      thousands of callers through a few lines.
-5. **Rate limits across servers.** Each API process keeps its own counts and enforces
-   1/4 of the limit.
-   - **Next:** with many servers, keep the counts in Redis so all servers share one count.
+4. **The worker.** It adds 2 s of events in 8–60 ms today. At 10× it's still well
+   inside its 2 s budget, but it's a single process.
+   - **Next:** several workers, each owning a range of tenants.
+5. **Rate limits across servers.** Each API process keeps its own counts.
+   - **Next:** keep the counts in Redis so all servers share one count.
 
-The API servers keep no state of their own (apart from short caches), so adding more
-of them is easy. The database is the part that needs the work above.
+**What doesn't break:** read cost per request. Hourly totals keep it flat as events
+grow, and the API servers keep no state of their own, so adding more is easy.
 
 ## What I'd do with more time
 
-- **Hourly totals** (in progress) with a background worker, then measure again to show the speed-up.
+- **Find why Postgres restarted** under the 200-user overload (exit code 2, no error logged).
+- **Test on a machine with enough RAM** for the working set, and with the load
+  generator on a separate machine, to get the real capacity ceiling.
+- **Store seed rows in arrival order**, as live traffic is, and switch the worker's
+  index back to BRIN.
 - **A queue in front of writes**, and **sharding by tenant**, as above.
 - **Per-minute totals** for live dashboards, kept for 7 days only.
 - **Event properties** (e.g. AI model, region) with breakdowns by them; this may
@@ -232,6 +328,10 @@ of them is easy. The database is the part that needs the work above.
 - **Changed or removed API keys** keep working for up to 60 s in an API process that has them cached.
 - **Events older than 30 days** are rejected, so past billing periods don't change quietly.
 - **The seed replaces all data,** and API writes fail while it rebuilds the primary key.
+- **Adding hourly totals to an existing 50M-event database** (migration 004) took
+  17 minutes and blocks writes while it runs.
+- **Under overload on a 3.9 GB VM, Postgres restarted itself** a few times (see
+  [Measured numbers](#measured-numbers)). The API answers `503` until it's back.
 
 ## Project layout
 
@@ -242,7 +342,9 @@ app/ratelimit.py    per-tenant rate limits
 app/db.py           connection pool, per-tenant transactions
 app/migrate.py      applies db/migrations/*.sql once each
 app/seed.py         50M-event seed
-db/migrations/      tables, indexes, row-level security, time caps
+app/worker.py       keeps usage_hourly up to date
+db/migrations/      tables, indexes, row-level security, time caps, tuning
+results/            raw measurement outputs
 tests/              integration tests (run against the live stack)
 loadtest/           Locust load test and query-plan script
 docs/               intent and spec

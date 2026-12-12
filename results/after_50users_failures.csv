@@ -1,0 +1,5 @@
+Method,Name,Error,Occurrences
+POST,POST /v1/events (100/batch),LocustBadStatusCode(code=503),7
+GET,GET usage month/day,LocustBadStatusCode(code=503),3
+GET,GET usage 24h/hour,LocustBadStatusCode(code=503),3
+GET,GET usage 90d/total,LocustBadStatusCode(code=503),2
