@@ -11,5 +11,8 @@ class Settings(BaseSettings):
     db_pool_min: int = 2
     db_pool_max: int = 10
 
+    # How long a looked-up API key is remembered in memory.
+    api_key_cache_seconds: float = 60.0
+
 
 settings = Settings()
