@@ -1,7 +1,9 @@
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import asyncpg
+from fastapi import HTTPException
 
 from app.config import settings
 
@@ -36,7 +38,13 @@ async def tenant_tx(tenant_id: int) -> AsyncIterator[asyncpg.Connection]:
     Row-level security then limits every query in it to that tenant's rows.
     set_config(..., true) lasts only until the transaction ends.
     """
-    async with pool().acquire() as conn:
+    try:
+        conn = await pool().acquire(timeout=settings.db_acquire_timeout_seconds)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "database busy, try again", headers={"Retry-After": "1"}) from None
+    try:
         async with conn.transaction():
             await conn.execute("SELECT set_config('app.tenant_id', $1, true)", str(tenant_id))
             yield conn
+    finally:
+        await pool().release(conn)

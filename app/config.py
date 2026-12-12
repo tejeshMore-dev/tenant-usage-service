@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     app_db_password: str = "usage_app"
     db_pool_min: int = 2
     db_pool_max: int = 10
+    # How long a request waits for a free database connection before giving up with 503.
+    db_acquire_timeout_seconds: float = 2.0
 
     # How long a looked-up API key is remembered in memory.
     api_key_cache_seconds: float = 60.0
@@ -31,6 +33,17 @@ class Settings(BaseSettings):
     max_usage_range_days: int = 400
     # Longest time range one GET /v1/events request may cover.
     max_events_range_days: int = 31
+
+
+    # Per-tenant rate limits (requests per second, and the short burst allowed).
+    # Reads cover GET /v1/usage and GET /v1/events together.
+    rate_limit_enabled: bool = True
+    rate_limit_write_per_second: float = 50
+    rate_limit_write_burst: float = 100
+    rate_limit_read_per_second: float = 20
+    rate_limit_read_burst: float = 40
+    # Number of API processes; each one enforces 1/N of the limits above.
+    rate_limit_processes: int = 4
 
 
 settings = Settings()

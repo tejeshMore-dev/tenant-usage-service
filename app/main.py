@@ -3,11 +3,14 @@ import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+import asyncpg
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from app import db
-from app.auth import Tenant, current_tenant
+from app.auth import Tenant
 from app.config import settings
+from app.ratelimit import limit_reads, limit_writes
 from app.schemas import (
     EventBatch,
     EventOut,
@@ -27,6 +30,15 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Tenant usage service", lifespan=lifespan)
+
+
+@app.exception_handler(asyncpg.QueryCanceledError)
+async def query_cancelled(_: Request, __: asyncpg.QueryCanceledError) -> JSONResponse:
+    """A query hit its time cap (003_time_limits.sql): the database is overloaded."""
+    return JSONResponse(
+        status_code=503, content={"detail": "query took too long, try again"},
+        headers={"Retry-After": "1"},
+    )
 
 
 @app.get("/healthz")
@@ -56,7 +68,7 @@ ON CONFLICT DO NOTHING
 
 @app.post("/v1/events")
 async def record_events(
-    batch: EventBatch, tenant: Tenant = Depends(current_tenant)
+    batch: EventBatch, tenant: Tenant = Depends(limit_writes)
 ) -> IngestResult:
     """Record 1 to 1,000 usage events. If any event breaks a rule, nothing is saved."""
     now = datetime.now(UTC)
@@ -123,7 +135,7 @@ def _usage_sql(granularity: Granularity) -> str:
 
 @app.get("/v1/usage", response_model_by_alias=True)
 async def usage(
-    tenant: Tenant = Depends(current_tenant),
+    tenant: Tenant = Depends(limit_reads),
     from_: datetime | None = Query(
         None, alias="from",
         description="Start (inclusive), rounded down to the hour. Default: start of this month (UTC).",
@@ -191,7 +203,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime, str]:
 
 @app.get("/v1/events")
 async def list_events(
-    tenant: Tenant = Depends(current_tenant),
+    tenant: Tenant = Depends(limit_reads),
     from_: datetime | None = Query(None, alias="from", description="Start (inclusive). Default: 24 hours ago."),
     to: datetime | None = Query(None, description="End (exclusive). Default: now."),
     metric: str | None = Query(None, description="Only this metric. Default: all metrics."),
