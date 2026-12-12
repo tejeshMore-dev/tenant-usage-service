@@ -60,7 +60,7 @@ One row, one value: `watermark`, meaning "every event received before this time 
 | `tenants` | unique `(api_key_hash)` | Finding the customer from its API key |
 | `usage_events` | primary key `(tenant_id, occurred_at, idempotency_key)` | Duplicate check, event list, usage sums before hourly totals |
 | `usage_events` | `(tenant_id, received_at)` (step 9) | The "newest events not yet in the totals" part of a read |
-| `usage_events` | BRIN `(received_at)` (step 9) | The worker finding newly arrived events. Very small, cheap to keep up to date. |
+| `usage_events` | `(received_at)` (step 9) | The worker finding newly arrived events. Planned as BRIN (far smaller); changed to a plain index because Postgres won't use BRIN on the seed's randomly ordered rows. See `004_hourly_totals.sql`. |
 | `usage_hourly` | primary key `(tenant_id, hour, metric)` | Reads, and the worker updating a bucket |
 
 There's no separate `tenant_id` index: the primary key starts with `tenant_id`, so it already covers that.

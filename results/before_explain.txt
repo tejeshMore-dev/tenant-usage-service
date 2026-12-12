@@ -1,0 +1,191 @@
+Timing is on.
+SET
+Time: 4.050 ms
+BEGIN
+Time: 0.274 ms
+ set_config 
+------------
+ 1
+(1 row)
+
+Time: 5.029 ms
+--- This month by day, all metrics (GET /v1/usage default)
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate (actual time=103969.436..103989.947 rows=60 loops=1)
+   Group Key: (date_trunc('day'::text, usage_events.occurred_at, 'UTC'::text)), usage_events.metric
+   Batches: 1  Memory Usage: 3105kB
+   Buffers: shared hit=8810 read=169126 written=38961
+   I/O Timings: shared read=64970.776 write=15604.469
+   ->  Append (actual time=675.297..103096.824 rows=1072596 loops=1)
+         Buffers: shared hit=8810 read=169126 written=38961
+         I/O Timings: shared read=64970.776 write=15604.469
+         Subplans Removed: 6
+         ->  Result (actual time=675.294..102945.120 rows=1072596 loops=1)
+               One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+               Buffers: shared hit=8810 read=169126 written=38961
+               I/O Timings: shared read=64970.776 write=15604.469
+               ->  Bitmap Heap Scan on usage_events_2026_12 usage_events_1 (actual time=639.536..101570.839 rows=1072596 loops=1)
+                     Recheck Cond: ((tenant_id = 1) AND (occurred_at >= date_trunc('month'::text, now())) AND (occurred_at < now()))
+                     Heap Blocks: exact=167905
+                     Buffers: shared hit=8810 read=169126 written=38961
+                     I/O Timings: shared read=64970.776 write=15604.469
+                     ->  Bitmap Index Scan on usage_events_2026_12_pkey (actual time=598.575..598.575 rows=1072596 loops=1)
+                           Index Cond: ((tenant_id = 1) AND (occurred_at >= date_trunc('month'::text, now())) AND (occurred_at < now()))
+                           Buffers: shared hit=8810 read=1221
+                           I/O Timings: shared read=285.769
+ Planning:
+   Buffers: shared hit=530 read=18 dirtied=3
+   I/O Timings: shared read=6.184
+ Planning Time: 24.769 ms
+ Execution Time: 104152.108 ms
+(27 rows)
+
+Time: 104273.433 ms (01:44.273)
+--- 90-day total, one metric
+                                                                      QUERY PLAN                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize GroupAggregate (actual time=195892.068..196146.157 rows=1 loops=1)
+   Buffers: shared hit=6 read=756089 written=1
+   I/O Timings: shared read=497900.949 write=0.352
+   ->  Gather (actual time=195861.806..196143.959 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=6 read=756089 written=1
+         I/O Timings: shared read=497900.949 write=0.352
+         ->  Partial GroupAggregate (actual time=194619.859..194621.023 rows=1 loops=3)
+               Buffers: shared hit=6 read=756089 written=1
+               I/O Timings: shared read=497900.949 write=0.352
+               ->  Parallel Append (actual time=5326.331..194434.329 rows=380094 loops=3)
+                     Buffers: shared hit=6 read=756089 written=1
+                     I/O Timings: shared read=497900.949 write=0.352
+                     Subplans Removed: 3
+                     ->  Result (actual time=2917.846..73442.885 rows=179487 loops=3)
+                           One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+                           Buffers: shared hit=3 read=356735
+                           I/O Timings: shared read=188395.203
+                           ->  Parallel Bitmap Heap Scan on usage_events_2026_11 usage_events_3 (actual time=2655.226..73092.648 rows=179487 loops=3)
+                                 Recheck Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                 Rows Removed by Index Recheck: 2795323
+                                 Filter: (metric = 'llm_tokens'::text)
+                                 Rows Removed by Filter: 538087
+                                 Heap Blocks: exact=34070 lossy=22237
+                                 Buffers: shared hit=3 read=356735
+                                 I/O Timings: shared read=188395.203
+                                 ->  Bitmap Index Scan on usage_events_2026_11_pkey (actual time=7654.842..7654.842 rows=2152721 loops=1)
+                                       Index Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                       Buffers: shared hit=3 read=20123
+                                       I/O Timings: shared read=5318.821
+                     ->  Result (actual time=4973.570..180195.275 rows=289473 loops=1)
+                           One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+                           Buffers: shared hit=3 read=192179
+                           I/O Timings: shared read=152510.444
+                           ->  Parallel Bitmap Heap Scan on usage_events_2026_10 usage_events_2 (actual time=4258.741..179315.385 rows=289473 loops=1)
+                                 Recheck Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                 Filter: (metric = 'llm_tokens'::text)
+                                 Rows Removed by Filter: 870172
+                                 Buffers: shared hit=3 read=192179
+                                 I/O Timings: shared read=152510.444
+                                 ->  Bitmap Index Scan on usage_events_2026_10_pkey (actual time=4179.245..4179.255 rows=1159645 loops=1)
+                                       Index Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                       Buffers: shared hit=3 read=10842
+                                       I/O Timings: shared read=2891.340
+                     ->  Result (actual time=1560.410..81716.775 rows=134126 loops=2)
+                           One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+                           Buffers: shared read=177933 written=1
+                           I/O Timings: shared read=141370.779 write=0.352
+                           ->  Parallel Bitmap Heap Scan on usage_events_2026_12 usage_events_4 (actual time=1540.808..81629.591 rows=134126 loops=2)
+                                 Recheck Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                 Filter: (metric = 'llm_tokens'::text)
+                                 Rows Removed by Filter: 402172
+                                 Heap Blocks: exact=167615
+                                 Buffers: shared read=177933 written=1
+                                 I/O Timings: shared read=141370.779 write=0.352
+                                 ->  Bitmap Index Scan on usage_events_2026_12_pkey (actual time=3001.722..3001.753 rows=1072596 loops=1)
+                                       Index Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                       Buffers: shared read=10028 written=1
+                                       I/O Timings: shared read=2298.011 write=0.352
+                     ->  Result (actual time=2461.534..18914.675 rows=44096 loops=1)
+                           One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+                           Buffers: shared read=29242
+                           I/O Timings: shared read=15624.524
+                           ->  Parallel Bitmap Heap Scan on usage_events_2026_09 usage_events_1 (actual time=1285.940..17711.648 rows=44096 loops=1)
+                                 Recheck Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                 Filter: (metric = 'llm_tokens'::text)
+                                 Rows Removed by Filter: 132183
+                                 Heap Blocks: exact=27592
+                                 Buffers: shared read=29242
+                                 I/O Timings: shared read=15624.524
+                                 ->  Bitmap Index Scan on usage_events_2026_09_pkey (actual time=1272.609..1272.625 rows=176279 loops=1)
+                                       Index Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '90 days'::interval)) AND (occurred_at < now()))
+                                       Buffers: shared read=1650
+                                       I/O Timings: shared read=764.440
+ Planning:
+   Buffers: shared read=3
+   I/O Timings: shared read=2.651
+ Planning Time: 24.531 ms
+ Execution Time: 197491.168 ms
+(80 rows)
+
+Time: 197584.094 ms (03:17.584)
+--- Event list page: last hour, 100 rows
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=522.317..522.331 rows=101 loops=1)
+   Buffers: shared hit=19 read=2052
+   I/O Timings: shared read=505.743
+   ->  Sort (actual time=522.286..522.293 rows=101 loops=1)
+         Sort Key: usage_events.occurred_at, usage_events.idempotency_key
+         Sort Method: top-N heapsort  Memory: 38kB
+         Buffers: shared hit=19 read=2052
+         I/O Timings: shared read=505.743
+         ->  Append (actual time=2.891..517.741 rows=2042 loops=1)
+               Buffers: shared hit=13 read=2052
+               I/O Timings: shared read=505.743
+               Subplans Removed: 6
+               ->  Result (actual time=2.888..517.195 rows=2042 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::bigint = 1)
+                     Buffers: shared hit=13 read=2052
+                     I/O Timings: shared read=505.743
+                     ->  Index Scan using usage_events_2026_12_pkey on usage_events_2026_12 usage_events_1 (actual time=2.794..516.089 rows=2042 loops=1)
+                           Index Cond: ((tenant_id = 1) AND (occurred_at >= (now() - '01:00:00'::interval)) AND (occurred_at < now()) AND (ROW(occurred_at, idempotency_key) > ROW((now() - '01:00:00'::interval), ''::text)))
+                           Buffers: shared hit=13 read=2052
+                           I/O Timings: shared read=505.743
+ Planning:
+   Buffers: shared hit=56 read=21 dirtied=4
+   I/O Timings: shared read=9.913
+ Planning Time: 33.430 ms
+ Execution Time: 523.615 ms
+(25 rows)
+
+Time: 587.587 ms
+ROLLBACK
+Time: 5.072 ms
+RESET
+Time: 0.651 ms
+--- Sizes
+          relname          |   total    | table_only 
+---------------------------+------------+------------
+ usage_events_2026_08      | 16 kB      | 0 bytes
+ usage_events_2026_08_pkey | 8192 bytes | 8192 bytes
+ usage_events_2026_09      | 358 MB     | 216 MB
+ usage_events_2026_09_pkey | 142 MB     | 142 MB
+ usage_events_2026_10      | 2351 MB    | 1418 MB
+ usage_events_2026_10_pkey | 933 MB     | 933 MB
+ usage_events_2026_11      | 4365 MB    | 2633 MB
+ usage_events_2026_11_pkey | 1731 MB    | 1731 MB
+ usage_events_2026_12      | 2177 MB    | 1313 MB
+ usage_events_2026_12_pkey | 864 MB     | 864 MB
+ usage_events_2027_01      | 16 kB      | 0 bytes
+ usage_events_2027_01_pkey | 8192 bytes | 8192 bytes
+ usage_events_2027_02      | 16 kB      | 0 bytes
+ usage_events_2027_02_pkey | 8192 bytes | 8192 bytes
+(14 rows)
+
+Time: 26.147 ms
+ database 
+----------
+ 9260 MB
+(1 row)
+
+Time: 8.244 ms

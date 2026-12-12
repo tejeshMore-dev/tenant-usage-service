@@ -134,7 +134,13 @@ def _ceil_hour(t: datetime) -> datetime:
 
 
 def _usage_sql(granularity: Granularity) -> str:
-    """Adds up raw events in the range, per bucket and metric.
+    """Usage totals = hourly totals + events the worker hasn't added yet.
+
+    usage_hourly holds every event received before the bookmark
+    (rollup_state.watermark); the raw part adds only events received since,
+    a few seconds' worth. Both parts are read in one statement, so they see
+    the same moment: the worker moves events and the bookmark in one
+    transaction, so each event is counted exactly once.
 
     granularity comes from a fixed list (the Granularity enum), so putting it in
     the SQL text is safe. Everything the client sends goes in as a parameter.
@@ -142,12 +148,24 @@ def _usage_sql(granularity: Granularity) -> str:
     if granularity is Granularity.total:
         bucket = "NULL::timestamptz"
     else:
-        bucket = f"date_trunc('{granularity.value}', occurred_at, 'UTC')"
+        bucket = f"date_trunc('{granularity.value}', ts, 'UTC')"
     return f"""
-    SELECT {bucket} AS bucket, metric, sum(quantity)::bigint AS quantity, count(*) AS event_count
-    FROM usage_events
-    WHERE tenant_id = $1 AND occurred_at >= $2 AND occurred_at < $3
-      AND ($4::text IS NULL OR metric = $4)
+    WITH parts AS (
+        SELECT metric, hour AS ts, quantity_sum AS quantity, event_count
+        FROM usage_hourly
+        WHERE tenant_id = $1 AND hour >= $2 AND hour < $3
+          AND ($4::text IS NULL OR metric = $4)
+        UNION ALL
+        SELECT metric, occurred_at, quantity, 1
+        FROM usage_events
+        WHERE tenant_id = $1
+          AND received_at >= (SELECT watermark FROM rollup_state)
+          AND occurred_at >= $2 AND occurred_at < $3
+          AND ($4::text IS NULL OR metric = $4)
+    )
+    SELECT {bucket} AS bucket, metric, sum(quantity)::bigint AS quantity,
+           sum(event_count)::bigint AS event_count
+    FROM parts
     GROUP BY 1, 2
     ORDER BY 1 NULLS FIRST, 2
     """

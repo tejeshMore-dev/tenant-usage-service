@@ -65,6 +65,15 @@ services:
       timeout: 3s
       retries: 10
 
+  # Keeps the hourly totals up to date (app/worker.py).
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
   # Not started by "up": run it with "docker compose run --rm seed".
   seed:
     build: .

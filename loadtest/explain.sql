@@ -1,4 +1,5 @@
 -- Query plans and timings for the biggest tenant (tenant 1, ~9% of all events),
+-- for the API's queries now (AFTER, with hourly totals) and before hourly totals,
 -- run as the API's database user with row-level security on, like the API does:
 --
 --   docker compose exec -T db psql -U postgres -d usage -f - < loadtest/explain.sql
@@ -8,14 +9,45 @@ SET ROLE usage_app;
 BEGIN;
 SELECT set_config('app.tenant_id', '1', true);
 
-\echo '--- This month by day, all metrics (GET /v1/usage default)'
+\echo '--- AFTER: this month by day, all metrics (hourly totals + events not yet added)'
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+WITH parts AS (
+    SELECT metric, hour AS ts, quantity_sum AS quantity, event_count
+    FROM usage_hourly
+    WHERE tenant_id = 1 AND hour >= date_trunc('month', now()) AND hour < now()
+    UNION ALL
+    SELECT metric, occurred_at, quantity, 1
+    FROM usage_events
+    WHERE tenant_id = 1 AND received_at >= (SELECT watermark FROM rollup_state)
+      AND occurred_at >= date_trunc('month', now()) AND occurred_at < now()
+)
+SELECT date_trunc('day', ts, 'UTC') AS bucket, metric, sum(quantity), sum(event_count)
+FROM parts GROUP BY 1, 2;
+
+\echo '--- AFTER: 90-day total, one metric'
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+WITH parts AS (
+    SELECT metric, quantity_sum AS quantity, event_count
+    FROM usage_hourly
+    WHERE tenant_id = 1 AND hour >= now() - interval '90 days' AND hour < now()
+      AND metric = 'llm_tokens'
+    UNION ALL
+    SELECT metric, quantity, 1
+    FROM usage_events
+    WHERE tenant_id = 1 AND received_at >= (SELECT watermark FROM rollup_state)
+      AND occurred_at >= now() - interval '90 days' AND occurred_at < now()
+      AND metric = 'llm_tokens'
+)
+SELECT metric, sum(quantity), sum(event_count) FROM parts GROUP BY metric;
+
+\echo '--- BEFORE (raw events only): this month by day, all metrics'
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT date_trunc('day', occurred_at, 'UTC') AS bucket, metric, sum(quantity), count(*)
 FROM usage_events
 WHERE tenant_id = 1 AND occurred_at >= date_trunc('month', now()) AND occurred_at < now()
 GROUP BY 1, 2;
 
-\echo '--- 90-day total, one metric'
+\echo '--- BEFORE (raw events only): 90-day total, one metric'
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT metric, sum(quantity), count(*)
 FROM usage_events

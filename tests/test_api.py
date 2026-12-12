@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import os
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
@@ -183,3 +184,27 @@ def test_rate_limit_returns_429(client):
     assert 429 in codes, "80 back-to-back reads should pass the burst of 40"
     r = next(r for r in (client.get("/v1/usage", headers=h) for _ in range(20)) if r.status_code == 429)
     assert int(r.headers["Retry-After"]) >= 1
+
+
+def test_totals_identical_before_and_after_worker_adds_them(client):
+    """Fresh events are counted from raw rows, then from usage_hourly: same answer, no double count."""
+    _, h = new_tenant()
+    hour = (datetime.now(UTC) - timedelta(hours=3)).replace(minute=0, second=0, microsecond=0)
+    events = [event(f"w{i}", 10 + i, "call_seconds", hour + timedelta(minutes=i)) for i in range(5)]
+    client.post("/v1/events", json={"events": events}, headers=h)
+    before = usage(client, h, granularity="hour", **{"from": hour.isoformat()})
+    assert [(r["quantity"], r["event_count"]) for r in before] == [(60, 5)]
+
+    # Wait until the worker's bookmark has passed these events (10 s lag + 2 s rounds).
+    saved_at = run_sql(OWNER_DSN, "SELECT now() AS t")[0]["t"]
+    for _ in range(60):
+        if run_sql(OWNER_DSN, "SELECT watermark FROM rollup_state")[0]["watermark"] > saved_at:
+            break
+        time.sleep(0.5)
+    else:
+        pytest.fail("the worker didn't move its bookmark within 30 s; is it running?")
+    assert usage(client, h, granularity="hour", **{"from": hour.isoformat()}) == before
+
+    # A retry after the worker has added them still doesn't count twice.
+    assert client.post("/v1/events", json={"events": events}, headers=h).json()["duplicates"] == 5
+    assert usage(client, h, granularity="hour", **{"from": hour.isoformat()}) == before

@@ -11,8 +11,9 @@ What makes it realistic:
   * Random UUID idempotency keys, like real clients send.
   * received_at is 0-3 seconds after occurred_at, like a live client.
 
-It replaces all existing data. Run it on an idle stack: API writes fail while the
-primary key is being rebuilt.
+It replaces all existing data and rebuilds the hourly totals. Run it on an idle
+stack: API writes fail while the primary key is being rebuilt, and the worker
+waits until the seed ends.
 
 Each tenant's API key is "tk_seed_<id>" (development only; the load test uses them).
 """
@@ -65,10 +66,13 @@ FROM (
 ) t
 """
 
-ADD_PRIMARY_KEY = (
-    "ALTER TABLE usage_events ADD CONSTRAINT usage_events_pkey "
-    "PRIMARY KEY (tenant_id, occurred_at, idempotency_key)"
-)
+INDEXES = [
+    ("primary key", "ALTER TABLE usage_events ADD CONSTRAINT usage_events_pkey "
+                    "PRIMARY KEY (tenant_id, occurred_at, idempotency_key)"),
+    ("(tenant_id, received_at) index",
+     "CREATE INDEX usage_events_tenant_received_idx ON usage_events (tenant_id, received_at)"),
+    ("received_at index", "CREATE INDEX usage_events_received_idx ON usage_events (received_at)"),
+]
 
 
 def log(msg: str) -> None:
@@ -78,20 +82,29 @@ def log(msg: str) -> None:
 async def main() -> None:
     dsn = settings.owner_database_url
     conn = await connect_with_retry(dsn)
+    # Held for the whole seed: the worker waits on this row instead of adding
+    # half-loaded data. The hourly totals are rebuilt in this same transaction.
+    lock = await connect_with_retry(dsn)
+    lock_tx = lock.transaction()
+    await lock_tx.start()
+    await lock.execute("SELECT 1 FROM rollup_state FOR UPDATE")
     started = time.perf_counter()
     log(f"seeding {EVENTS:,} events for {TENANTS:,} tenants ({PARALLEL} parallel loaders)")
 
-    await conn.execute("TRUNCATE usage_events, tenants RESTART IDENTITY")
+    await conn.execute("TRUNCATE usage_events, usage_hourly, tenants RESTART IDENTITY")
     await conn.execute(
         "INSERT INTO tenants (name, api_key_hash) "
         "SELECT 'tenant-' || g, sha256(convert_to('tk_seed_' || g, 'UTF8')) "
         "FROM generate_series(1, $1) g",
         TENANTS,
     )
-    # Loading into a table without its index and building the index once at the
-    # end is several times faster than updating the index row by row.
-    # IF EXISTS: a previous seed that was stopped half-way may have left it dropped.
+    # Loading into a table without its indexes and building them once at the end
+    # is several times faster than updating them row by row.
+    # IF EXISTS: a previous seed that was stopped half-way may have left them dropped.
     await conn.execute("ALTER TABLE usage_events DROP CONSTRAINT IF EXISTS usage_events_pkey")
+    await conn.execute(
+        "DROP INDEX IF EXISTS usage_events_tenant_received_idx, usage_events_received_idx"
+    )
 
     now = datetime.now(UTC)
     chunks = [(lo, min(lo + CHUNK - 1, EVENTS)) for lo in range(1, EVENTS + 1, CHUNK)]
@@ -117,19 +130,39 @@ async def main() -> None:
     await pool.close()
     log(f"rows loaded in {time.perf_counter() - load_started:.0f}s")
 
-    t = time.perf_counter()
     await conn.execute("SET maintenance_work_mem = '512MB'")
-    await conn.execute(ADD_PRIMARY_KEY, timeout=None)
-    log(f"built primary key in {time.perf_counter() - t:.0f}s")
+    for name, sql in INDEXES:
+        t = time.perf_counter()
+        await conn.execute(sql, timeout=None)
+        log(f"built {name} in {time.perf_counter() - t:.0f}s")
+
+    t = time.perf_counter()
+    await lock.execute("SET LOCAL work_mem = '256MB'")
+    await lock.execute(
+        "INSERT INTO usage_hourly (tenant_id, hour, metric, quantity_sum, event_count) "
+        "SELECT tenant_id, date_trunc('hour', occurred_at, 'UTC'), metric, sum(quantity), count(*) "
+        "FROM usage_events GROUP BY 1, 2, 3",
+        timeout=None,
+    )
+    # Every seeded event is now in the totals: put the bookmark just after the last one.
+    await lock.execute(
+        "UPDATE rollup_state SET watermark = greatest(now(), "
+        "(SELECT max(received_at) FROM usage_events) + interval '1 microsecond')"
+    )
+    await lock_tx.commit()
+    hourly = await conn.fetchval("SELECT count(*) FROM usage_hourly")
+    log(f"built {hourly:,} hourly total rows in {time.perf_counter() - t:.0f}s")
 
     t = time.perf_counter()
     # Fresh statistics for the query planner, and the visibility map that lets
     # reads answer from the index alone (index-only scans).
     await conn.execute("VACUUM (ANALYZE) usage_events", timeout=None)
+    await conn.execute("VACUUM (ANALYZE) usage_hourly", timeout=None)
     log(f"vacuum + analyze in {time.perf_counter() - t:.0f}s")
 
     size = await conn.fetchval("SELECT pg_size_pretty(pg_database_size(current_database()))")
     log(f"done in {time.perf_counter() - started:.0f}s, database size {size}")
+    await lock.close()
     await conn.close()
 
 

@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     max_events_range_days: int = 31
 
 
+    # Hourly totals worker (docs/SPEC.md section 7).
+    # How far behind "now" the worker stays. Must be above the API's 5 s
+    # transaction_timeout, so no event can still appear inside a finished window.
+    rollup_lag_seconds: float = 10.0
+    rollup_interval_seconds: float = 2.0
+    # Most time one round may cover, when catching up after downtime.
+    rollup_max_window_seconds: float = 300.0
+
     # Per-tenant rate limits (requests per second, and the short burst allowed).
     # Reads cover GET /v1/usage and GET /v1/events together.
     rate_limit_enabled: bool = True

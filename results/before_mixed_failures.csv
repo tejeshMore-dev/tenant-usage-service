@@ -1,0 +1,11 @@
+Method,Name,Error,Occurrences
+POST,POST /v1/events (100/batch),LocustBadStatusCode(code=503),2500
+POST,POST /v1/events (100/batch),LocustBadStatusCode(code=500),1
+GET,GET usage 24h/hour,LocustBadStatusCode(code=500),2
+GET,GET usage 90d/total,LocustBadStatusCode(code=500),37
+GET,GET usage month/day,LocustBadStatusCode(code=503),1461
+GET,GET events 1h page,LocustBadStatusCode(code=503),272
+GET,GET usage 24h/hour,LocustBadStatusCode(code=503),1045
+POST,POST /v1/events (retry),LocustBadStatusCode(code=500),1
+POST,POST /v1/events (retry),LocustBadStatusCode(code=503),57
+GET,GET usage 90d/total,LocustBadStatusCode(code=503),646
