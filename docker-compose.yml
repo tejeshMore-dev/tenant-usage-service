@@ -16,13 +16,23 @@ services:
       timeout: 3s
       retries: 30
 
+  # Runs once: creates or updates the tables, then exits.
+  migrate:
+    build: .
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
   api:
     build: .
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
     ports: ["8000:8000"]
     depends_on:
-      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
