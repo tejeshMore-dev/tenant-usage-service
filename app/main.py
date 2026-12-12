@@ -76,14 +76,15 @@ async def record_events(
     # Every request writes its rows in the same order. Two batches that share
     # events then never wait on each other in opposite orders (a deadlock).
     events = sorted(batch.events, key=lambda e: (e.occurred_at, e.idempotency_key))
-    status = await db.pool().execute(
-        INSERT_EVENTS,
-        tenant.id,
-        [e.occurred_at for e in events],
-        [e.idempotency_key for e in events],
-        [e.metric for e in events],
-        [e.quantity for e in events],
-    )
+    async with db.tenant_tx(tenant.id) as conn:
+        status = await conn.execute(
+            INSERT_EVENTS,
+            tenant.id,
+            [e.occurred_at for e in events],
+            [e.idempotency_key for e in events],
+            [e.metric for e in events],
+            [e.quantity for e in events],
+        )
     accepted = int(status.rsplit(" ", 1)[1])  # Postgres replies "INSERT 0 <rows saved>"
     return IngestResult(accepted=accepted, duplicates=len(events) - accepted)
 
@@ -147,7 +148,8 @@ async def usage(
     if end - start > timedelta(days=settings.max_usage_range_days):
         raise HTTPException(422, f"the range can be at most {settings.max_usage_range_days} days")
 
-    rows = await db.pool().fetch(_usage_sql(granularity), tenant.id, start, end, metric)
+    async with db.tenant_tx(tenant.id) as conn:
+        rows = await conn.fetch(_usage_sql(granularity), tenant.id, start, end, metric)
     return UsageResponse(
         from_=start, to=end, granularity=granularity,
         rows=[UsageRow(**dict(r)) for r in rows],
@@ -212,9 +214,10 @@ async def list_events(
     # No cursor: start before the first event at from_ (keys are never empty).
     after_time, after_key = _decode_cursor(cursor) if cursor else (from_, "")
     # Ask for one extra row: if it comes back, there is another page.
-    rows = await db.pool().fetch(
-        LIST_EVENTS, tenant.id, from_, to, after_time, after_key, metric, limit + 1
-    )
+    async with db.tenant_tx(tenant.id) as conn:
+        rows = await conn.fetch(
+            LIST_EVENTS, tenant.id, from_, to, after_time, after_key, metric, limit + 1
+        )
     page = rows[:limit]
     next_cursor = None
     if len(rows) > limit:

@@ -2,12 +2,18 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    """Settings come from environment variables (DATABASE_URL, DB_POOL_MIN, ...).
+    """Settings come from environment variables (APP_DATABASE_URL, DB_POOL_MIN, ...).
 
     The defaults suit running the API on the laptop against the Compose database.
     """
 
-    database_url: str = "postgresql://postgres:postgres@localhost:5432/usage"
+    # Table owner: runs migrations (and later the worker and the seed).
+    # Row-level security does not apply to it.
+    owner_database_url: str = "postgresql://postgres:postgres@localhost:5432/usage"
+    # Restricted user the API connects as. Row-level security applies to it.
+    app_database_url: str = "postgresql://usage_app:usage_app@localhost:5432/usage"
+    # Password the migration gives usage_app; must match app_database_url.
+    app_db_password: str = "usage_app"
     db_pool_min: int = 2
     db_pool_max: int = 10
 

@@ -27,10 +27,18 @@ async def connect_with_retry(dsn: str, attempts: int = 30) -> asyncpg.Connection
 
 
 async def main() -> None:
-    conn = await connect_with_retry(settings.database_url)
+    conn = await connect_with_retry(settings.owner_database_url)
     try:
         # Only one migrator at a time, even if several containers start together.
         await conn.execute("SELECT pg_advisory_lock(7001)")
+
+        # The restricted user the API connects as (see 002_app_role_and_rls.sql).
+        # CREATE/ALTER ROLE can't take a bind parameter, so quote the password safely.
+        password = await conn.fetchval("SELECT quote_literal($1)", settings.app_db_password)
+        if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = 'usage_app'"):
+            await conn.execute(f"ALTER ROLE usage_app PASSWORD {password}")
+        else:
+            await conn.execute(f"CREATE ROLE usage_app LOGIN PASSWORD {password}")
         await conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations "
             "(name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"

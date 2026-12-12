@@ -1,4 +1,11 @@
 # Start the database and the API:  docker compose up --build
+x-app-env: &app-env
+  # Table owner: runs migrations. Row-level security does not apply to it.
+  OWNER_DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
+  # Restricted user the API connects as. Row-level security applies to it.
+  APP_DATABASE_URL: postgresql://usage_app:usage_app@db:5432/usage
+  APP_DB_PASSWORD: usage_app
+
 services:
   db:
     image: postgres:17
@@ -20,16 +27,14 @@ services:
   migrate:
     build: .
     command: ["python", "-m", "app.migrate"]
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
+    environment: *app-env
     depends_on:
       db: { condition: service_healthy }
     restart: "no"
 
   api:
     build: .
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
+    environment: *app-env
     ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
