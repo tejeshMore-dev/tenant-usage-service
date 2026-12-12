@@ -1,4 +1,5 @@
 # Start the database and the API:  docker compose up --build
+# Load 50M events:                  docker compose run --rm seed
 x-app-env: &app-env
   # Table owner: runs migrations. Row-level security does not apply to it.
   OWNER_DATABASE_URL: postgresql://postgres:postgres@db:5432/usage
@@ -13,7 +14,22 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: usage
-    command: ["postgres", "-c", "timezone=UTC"]
+    # Sized for a laptop giving Docker ~4 GB of RAM. See README "Postgres settings".
+    command: >
+      postgres
+      -c timezone=UTC
+      -c shared_buffers=768MB
+      -c effective_cache_size=2GB
+      -c work_mem=16MB
+      -c maintenance_work_mem=512MB
+      -c max_parallel_maintenance_workers=4
+      -c max_wal_size=8GB
+      -c checkpoint_timeout=15min
+      -c wal_compression=on
+      -c random_page_cost=1.1
+      -c max_connections=200
+      -c track_io_timing=on
+    shm_size: 1g
     ports: ["5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -44,6 +60,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Not started by "up": run it with "docker compose run --rm seed".
+  seed:
+    build: .
+    command: ["python", "-m", "app.seed"]
+    environment:
+      <<: *app-env
+      SEED_EVENTS: ${SEED_EVENTS:-50000000}
+      SEED_TENANTS: ${SEED_TENANTS:-2000}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    profiles: ["seed"]
 
 volumes:
   pgdata:
