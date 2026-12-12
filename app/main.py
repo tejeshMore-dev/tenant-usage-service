@@ -1,3 +1,5 @@
+import base64
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -6,7 +8,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from app import db
 from app.auth import Tenant, current_tenant
 from app.config import settings
-from app.schemas import EventBatch, Granularity, IngestResult, UsageResponse, UsageRow
+from app.schemas import (
+    EventBatch,
+    EventOut,
+    EventPage,
+    Granularity,
+    IngestResult,
+    UsageResponse,
+    UsageRow,
+)
 
 
 @asynccontextmanager
@@ -142,3 +152,72 @@ async def usage(
         from_=start, to=end, granularity=granularity,
         rows=[UsageRow(**dict(r)) for r in rows],
     )
+
+
+# --------------------------------------------------------------------------- raw events
+
+# Keyset paging: each page continues right after the last (occurred_at, key) of the
+# previous one. That is one jump in the primary key index, however deep the page,
+# unlike OFFSET, which would re-read every earlier row.
+LIST_EVENTS = """
+SELECT idempotency_key, metric, quantity, occurred_at, received_at
+FROM usage_events
+WHERE tenant_id = $1 AND occurred_at >= $2 AND occurred_at < $3
+  AND (occurred_at, idempotency_key) > ($4, $5)
+  AND ($6::text IS NULL OR metric = $6)
+ORDER BY occurred_at, idempotency_key
+LIMIT $7
+"""
+
+
+def _encode_cursor(occurred_at: datetime, key: str) -> str:
+    raw = json.dumps({"t": occurred_at.isoformat(), "k": key}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        data = json.loads(raw)
+        occurred_at = datetime.fromisoformat(data["t"])
+        if occurred_at.tzinfo is None or not isinstance(data["k"], str):
+            raise ValueError
+        return occurred_at, data["k"]
+    except Exception:
+        raise HTTPException(422, "invalid cursor") from None
+
+
+@app.get("/v1/events")
+async def list_events(
+    tenant: Tenant = Depends(current_tenant),
+    from_: datetime | None = Query(None, alias="from", description="Start (inclusive). Default: 24 hours ago."),
+    to: datetime | None = Query(None, description="End (exclusive). Default: now."),
+    metric: str | None = Query(None, description="Only this metric. Default: all metrics."),
+    limit: int = Query(100, ge=1, le=1000),
+    cursor: str | None = Query(None, description="next_cursor from the previous page."),
+) -> EventPage:
+    """Raw events, oldest first, one page at a time."""
+    now = datetime.now(UTC)
+    if to is None:
+        to = now
+    if from_ is None:
+        from_ = to - timedelta(hours=24)
+    if from_.tzinfo is None or to.tzinfo is None:
+        raise HTTPException(422, "from and to need a timezone, e.g. 2026-12-01T00:00:00Z")
+    if to <= from_:
+        raise HTTPException(422, "to must be after from")
+    if to - from_ > timedelta(days=settings.max_events_range_days):
+        raise HTTPException(422, f"the range can be at most {settings.max_events_range_days} days")
+
+    # No cursor: start before the first event at from_ (keys are never empty).
+    after_time, after_key = _decode_cursor(cursor) if cursor else (from_, "")
+    # Ask for one extra row: if it comes back, there is another page.
+    rows = await db.pool().fetch(
+        LIST_EVENTS, tenant.id, from_, to, after_time, after_key, metric, limit + 1
+    )
+    page = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        last = page[-1]
+        next_cursor = _encode_cursor(last["occurred_at"], last["idempotency_key"])
+    return EventPage(events=[EventOut(**dict(r)) for r in page], next_cursor=next_cursor)

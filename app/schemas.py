@@ -50,3 +50,16 @@ class UsageResponse(BaseModel):
     to: datetime
     granularity: Granularity
     rows: list[UsageRow]
+
+
+class EventOut(BaseModel):
+    idempotency_key: str
+    metric: str
+    quantity: int
+    occurred_at: datetime
+    received_at: datetime
+
+
+class EventPage(BaseModel):
+    events: list[EventOut]
+    next_cursor: str | None = Field(description="Pass as cursor to get the next page. null on the last page.")

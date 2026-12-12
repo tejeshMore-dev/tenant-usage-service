@@ -23,6 +23,8 @@ class Settings(BaseSettings):
 
     # Longest time range one GET /v1/usage request may cover.
     max_usage_range_days: int = 400
+    # Longest time range one GET /v1/events request may cover.
+    max_events_range_days: int = 31
 
 
 settings = Settings()
