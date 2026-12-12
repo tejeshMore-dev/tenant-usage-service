@@ -32,13 +32,33 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Tenant usage service", lifespan=lifespan)
 
 
-@app.exception_handler(asyncpg.QueryCanceledError)
-async def query_cancelled(_: Request, __: asyncpg.QueryCanceledError) -> JSONResponse:
-    """A query hit its time cap (003_time_limits.sql): the database is overloaded."""
+# Errors that mean "the database is overloaded right now", not "the request is wrong".
+# The client gets 503 with Retry-After instead of a 500.
+#   QueryCanceledError       a query hit statement_timeout (003_time_limits.sql)
+#   TransactionTimeoutError  a transaction hit transaction_timeout; Postgres then
+#   PostgresConnectionError  closes the connection, so the next call on it fails
+#   InterfaceError           ... with one of these
+#   InternalClientError
+#   TimeoutError             the client-side command timeout ran out first
+OVERLOAD_ERRORS = (
+    asyncpg.QueryCanceledError,
+    asyncpg.TransactionTimeoutError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    asyncpg.InternalClientError,
+    TimeoutError,
+)
+
+
+async def database_overloaded(_: Request, __: Exception) -> JSONResponse:
     return JSONResponse(
-        status_code=503, content={"detail": "query took too long, try again"},
+        status_code=503, content={"detail": "database busy, try again"},
         headers={"Retry-After": "1"},
     )
+
+
+for _error in OVERLOAD_ERRORS:
+    app.add_exception_handler(_error, database_overloaded)
 
 
 @app.get("/healthz")
