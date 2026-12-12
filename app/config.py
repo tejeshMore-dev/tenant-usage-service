@@ -14,5 +14,12 @@ class Settings(BaseSettings):
     # How long a looked-up API key is remembered in memory.
     api_key_cache_seconds: float = 60.0
 
+    # Rules for incoming events.
+    max_batch_size: int = 1000
+    # Older events are rejected, so totals for past billing periods don't change quietly.
+    max_event_age_days: int = 30
+    # Allows for small clock differences on the client.
+    max_event_future_seconds: int = 300
+
 
 settings = Settings()
