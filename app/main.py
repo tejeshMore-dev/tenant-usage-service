@@ -137,10 +137,12 @@ def _usage_sql(granularity: Granularity) -> str:
     """Usage totals = hourly totals + events the worker hasn't added yet.
 
     usage_hourly holds every event received before the bookmark
-    (rollup_state.watermark); the raw part adds only events received since,
-    a few seconds' worth. Both parts are read in one statement, so they see
-    the same moment: the worker moves events and the bookmark in one
-    transaction, so each event is counted exactly once.
+    (rollup_state.watermark, passed in as $5); the raw part adds only events
+    received since, a few seconds' worth. The bookmark is read first, in the same
+    repeatable-read transaction, so both reads see the same moment: the worker
+    moves events and the bookmark in one transaction, so each event is counted
+    exactly once. Passing the bookmark as a value (rather than a subquery) lets
+    Postgres see it's recent and use the (tenant_id, received_at) index.
 
     granularity comes from a fixed list (the Granularity enum), so putting it in
     the SQL text is safe. Everything the client sends goes in as a parameter.
@@ -159,7 +161,7 @@ def _usage_sql(granularity: Granularity) -> str:
         SELECT metric, occurred_at, quantity, 1
         FROM usage_events
         WHERE tenant_id = $1
-          AND received_at >= (SELECT watermark FROM rollup_state)
+          AND received_at >= $5
           AND occurred_at >= $2 AND occurred_at < $3
           AND ($4::text IS NULL OR metric = $4)
     )
@@ -198,8 +200,11 @@ async def usage(
     if end - start > timedelta(days=settings.max_usage_range_days):
         raise HTTPException(422, f"the range can be at most {settings.max_usage_range_days} days")
 
-    async with db.tenant_tx(tenant.id) as conn:
-        rows = await conn.fetch(_usage_sql(granularity), tenant.id, start, end, metric)
+    async with db.tenant_tx(tenant.id, isolation="repeatable_read") as conn:
+        watermark = await conn.fetchval("SELECT watermark FROM rollup_state")
+        rows = await conn.fetch(
+            _usage_sql(granularity), tenant.id, start, end, metric, watermark
+        )
     return UsageResponse(
         from_=start, to=end, granularity=granularity,
         rows=[UsageRow(**dict(r)) for r in rows],
