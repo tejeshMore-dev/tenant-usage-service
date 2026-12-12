@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 
 from app import db
 from app.auth import Tenant, current_tenant
 from app.config import settings
-from app.schemas import EventBatch, IngestResult
+from app.schemas import EventBatch, Granularity, IngestResult, UsageResponse, UsageRow
 
 
 @asynccontextmanager
@@ -76,3 +76,69 @@ async def record_events(
     )
     accepted = int(status.rsplit(" ", 1)[1])  # Postgres replies "INSERT 0 <rows saved>"
     return IngestResult(accepted=accepted, duplicates=len(events) - accepted)
+
+
+# --------------------------------------------------------------------------- usage totals
+
+
+def _floor_hour(t: datetime) -> datetime:
+    return t.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def _ceil_hour(t: datetime) -> datetime:
+    floor = _floor_hour(t)
+    return floor if floor == t else floor + timedelta(hours=1)
+
+
+def _usage_sql(granularity: Granularity) -> str:
+    """Adds up raw events in the range, per bucket and metric.
+
+    granularity comes from a fixed list (the Granularity enum), so putting it in
+    the SQL text is safe. Everything the client sends goes in as a parameter.
+    """
+    if granularity is Granularity.total:
+        bucket = "NULL::timestamptz"
+    else:
+        bucket = f"date_trunc('{granularity.value}', occurred_at, 'UTC')"
+    return f"""
+    SELECT {bucket} AS bucket, metric, sum(quantity)::bigint AS quantity, count(*) AS event_count
+    FROM usage_events
+    WHERE tenant_id = $1 AND occurred_at >= $2 AND occurred_at < $3
+      AND ($4::text IS NULL OR metric = $4)
+    GROUP BY 1, 2
+    ORDER BY 1 NULLS FIRST, 2
+    """
+
+
+@app.get("/v1/usage", response_model_by_alias=True)
+async def usage(
+    tenant: Tenant = Depends(current_tenant),
+    from_: datetime | None = Query(
+        None, alias="from",
+        description="Start (inclusive), rounded down to the hour. Default: start of this month (UTC).",
+    ),
+    to: datetime | None = Query(
+        None, description="End (exclusive), rounded up to the hour. Default: now."
+    ),
+    granularity: Granularity = Granularity.day,
+    metric: str | None = Query(None, description="Only this metric. Default: all metrics."),
+) -> UsageResponse:
+    """Usage totals per metric, by hour, day or month, or one total."""
+    now = datetime.now(UTC)
+    if from_ is None:
+        from_ = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if to is None:
+        to = now
+    if from_.tzinfo is None or to.tzinfo is None:
+        raise HTTPException(422, "from and to need a timezone, e.g. 2026-12-01T00:00:00Z")
+    start, end = _floor_hour(from_), _ceil_hour(to)
+    if end <= start:
+        raise HTTPException(422, "to must be after from")
+    if end - start > timedelta(days=settings.max_usage_range_days):
+        raise HTTPException(422, f"the range can be at most {settings.max_usage_range_days} days")
+
+    rows = await db.pool().fetch(_usage_sql(granularity), tenant.id, start, end, metric)
+    return UsageResponse(
+        from_=start, to=end, granularity=granularity,
+        rows=[UsageRow(**dict(r)) for r in rows],
+    )

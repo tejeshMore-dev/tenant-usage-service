@@ -21,5 +21,8 @@ class Settings(BaseSettings):
     # Allows for small clock differences on the client.
     max_event_future_seconds: int = 300
 
+    # Longest time range one GET /v1/usage request may cover.
+    max_usage_range_days: int = 400
+
 
 settings = Settings()
