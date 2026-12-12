@@ -6,6 +6,7 @@
 
 \timing on
 SET ROLE usage_app;
+SET jit = off;  -- as the API runs (005_no_jit.sql)
 BEGIN;
 SELECT set_config('app.tenant_id', '1', true);
 
