@@ -1,11 +1,10 @@
-"""Request and response shapes. Field rules follow docs/SPEC.md section 5."""
+"""Request and response shapes for /v1/events. Field rules follow docs/SPEC.md section 5."""
 
 from datetime import datetime
-from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from app.config import settings
+from tenant_usage.core.config import settings
 
 # Lowercase letters, digits, "_" and "."; starts with a letter; at most 64 characters.
 METRIC_PATTERN = r"^[a-z][a-z0-9_.]{0,63}$"
@@ -29,27 +28,6 @@ class EventBatch(BaseModel):
 class IngestResult(BaseModel):
     accepted: int = Field(description="Events saved by this request.")
     duplicates: int = Field(description="Events skipped because they were already saved.")
-
-
-class Granularity(str, Enum):
-    hour = "hour"
-    day = "day"
-    month = "month"
-    total = "total"
-
-
-class UsageRow(BaseModel):
-    bucket: datetime | None = Field(description="Start of the UTC hour, day or month. null for granularity=total.")
-    metric: str
-    quantity: int
-    event_count: int
-
-
-class UsageResponse(BaseModel):
-    from_: datetime = Field(serialization_alias="from")
-    to: datetime
-    granularity: Granularity
-    rows: list[UsageRow]
 
 
 class EventOut(BaseModel):

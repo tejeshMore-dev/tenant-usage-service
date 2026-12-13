@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app import db
-from app.config import settings
+from tenant_usage.core import db
+from tenant_usage.core.config import settings
 
 
 @dataclass(frozen=True)

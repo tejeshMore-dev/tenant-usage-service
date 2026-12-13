@@ -36,10 +36,12 @@ It took 28.5 minutes on the laptop below (see [Measured numbers](#measured-numbe
 For a quick try, use `SEED_EVENTS=1000000 docker compose run --rm seed`.
 Each seeded tenant's API key is `tk_seed_<id>`, e.g. `tk_seed_1`. These are development keys only.
 
-**3. Run the tests** against the running stack (needs [uv](https://docs.astral.sh/uv/)):
+**3. Run the tests** (needs [uv](https://docs.astral.sh/uv/)). Unit tests need no
+database; integration tests run against the running stack:
 
 ```
-uv run pytest
+uv run pytest tests/unit          # seconds, no Docker needed
+uv run pytest                     # everything, stack must be up
 ```
 
 **4. Run the load test:**
@@ -167,7 +169,7 @@ stuck waiting on each other (a deadlock).
   key is built once at the end, several times faster than updating it row by row.
 
 **8. Hourly totals, so reads don't grow with the data.**
-A background worker (`app/worker.py`) wakes every 2 seconds and, in one
+A background worker (`src/tenant_usage/worker/`) wakes every 2 seconds and, in one
 all-or-nothing transaction:
 1. takes the events received between its bookmark and "now − 10 s"
 2. adds their sums to `usage_hourly`
@@ -335,17 +337,33 @@ grow, and the API servers keep no state of their own, so adding more is easy.
 
 ## Project layout
 
+Code is grouped by feature. Each feature folder has the same four parts, and each
+part only calls the one below it: `router` (HTTP) → `service` (rules) →
+`repository` (SQL).
+
 ```
-app/main.py         API endpoints
-app/auth.py         API key → tenant
-app/ratelimit.py    per-tenant rate limits
-app/db.py           connection pool, per-tenant transactions
-app/migrate.py      applies db/migrations/*.sql once each
-app/seed.py         50M-event seed
-app/worker.py       keeps usage_hourly up to date
-db/migrations/      tables, indexes, row-level security, time caps, tuning
-results/            raw measurement outputs
-tests/              integration tests (run against the live stack)
-loadtest/           Locust load test and query-plan script
-docs/               intent and spec
+src/tenant_usage/
+  main.py             builds the app: pool, error handlers, routes
+  core/               shared by every feature
+    config.py           settings from environment variables
+    db.py               connection pool, per-tenant transactions
+    security.py         API key → tenant
+    ratelimit.py        per-tenant rate limits
+    errors.py           errors → HTTP responses (422, 503)
+  events/             POST and GET /v1/events
+    router.py  schemas.py  service.py  repository.py
+  usage/              GET /v1/usage
+    router.py  schemas.py  service.py  repository.py
+  health/router.py    GET /healthz
+  worker/             keeps usage_hourly up to date (python -m tenant_usage.worker)
+    main.py  rollup.py  partitions.py
+scripts/
+  migrate.py          applies db/migrations/*.sql once each
+  seed.py             50M-event seed
+db/migrations/        tables, indexes, row-level security, time caps, tuning
+tests/unit/           rules and helpers, no database needed
+tests/integration/    run against the live stack
+loadtest/             Locust load test and query-plan script
+results/              raw measurement outputs
+docs/                 intent and spec
 ```

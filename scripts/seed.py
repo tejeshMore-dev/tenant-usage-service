@@ -25,8 +25,8 @@ from datetime import UTC, datetime
 
 import asyncpg
 
-from app.config import settings
-from app.migrate import connect_with_retry
+from tenant_usage.core.config import settings
+from tenant_usage.core.db import connect_with_retry
 
 EVENTS = int(os.environ.get("SEED_EVENTS", 50_000_000))
 TENANTS = int(os.environ.get("SEED_TENANTS", 2000))

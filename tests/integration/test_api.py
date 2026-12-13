@@ -1,7 +1,7 @@
 """Integration tests. They run against the live stack:
 
     docker compose up -d --build
-    uv run pytest
+    uv run pytest tests/integration
 
 Each test makes its own tenants straight in the database (there's no API for
 that), so tests don't share data or rate-limit buckets.

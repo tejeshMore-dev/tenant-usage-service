@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import asyncpg
 from fastapi import HTTPException
 
-from app.config import settings
+from tenant_usage.core.config import settings
 
 _pool: asyncpg.Pool | None = None
 
@@ -29,6 +29,21 @@ async def close_pool() -> None:
 def pool() -> asyncpg.Pool:
     assert _pool is not None, "pool not opened"
     return _pool
+
+
+async def connect_with_retry(dsn: str, attempts: int = 30) -> asyncpg.Connection:
+    """One direct connection (not from the pool), for the worker and scripts.
+
+    The database may still be starting up, so try for up to ~30 seconds.
+    """
+    for i in range(attempts):
+        try:
+            return await asyncpg.connect(dsn)
+        except (OSError, asyncpg.CannotConnectNowError):
+            if i == attempts - 1:
+                raise
+            await asyncio.sleep(1)
+    raise RuntimeError("unreachable")
 
 
 @asynccontextmanager

@@ -15,8 +15,8 @@ import time
 
 from fastapi import Depends, HTTPException, status
 
-from app.auth import Tenant, current_tenant
-from app.config import settings
+from tenant_usage.core.config import settings
+from tenant_usage.core.security import Tenant, current_tenant
 
 # (kind, tenant id) -> [tokens left, last refill time]
 _buckets: dict[tuple[str, int], list[float]] = {}

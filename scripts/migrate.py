@@ -1,29 +1,16 @@
 """Applies db/migrations/*.sql in name order, each once, inside a transaction.
 
-Run with: python -m app.migrate  (Docker Compose runs it before the API starts).
+Run with: uv run python scripts/migrate.py  (Docker Compose runs it before the API starts).
 """
 
 import asyncio
 import pathlib
 import time
 
-import asyncpg
-
-from app.config import settings
+from tenant_usage.core.config import settings
+from tenant_usage.core.db import connect_with_retry
 
 MIGRATIONS = pathlib.Path(__file__).resolve().parent.parent / "db" / "migrations"
-
-
-async def connect_with_retry(dsn: str, attempts: int = 30) -> asyncpg.Connection:
-    """The database may still be starting up, so try for up to ~30 seconds."""
-    for i in range(attempts):
-        try:
-            return await asyncpg.connect(dsn)
-        except (OSError, asyncpg.CannotConnectNowError):
-            if i == attempts - 1:
-                raise
-            await asyncio.sleep(1)
-    raise RuntimeError("unreachable")
 
 
 async def main() -> None:

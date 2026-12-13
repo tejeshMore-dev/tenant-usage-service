@@ -13,8 +13,11 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-COPY app ./app
+COPY src ./src
+COPY scripts ./scripts
 COPY db ./db
+# Install our own package (tenant_usage) into the environment.
+RUN uv sync --frozen --no-dev --no-editable
 
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+CMD ["uvicorn", "tenant_usage.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
